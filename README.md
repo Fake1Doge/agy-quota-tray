@@ -1,13 +1,13 @@
 # agy-quota-tray
 
-A lightweight Windows system tray utility written in Rust that monitors your Google Antigravity (`agy`) remaining quotas via a single concentric ring icon.
+A lightweight Windows system tray utility written in Rust that monitors your Google Antigravity (`agy`) remaining quotas via a ring + liquid-fill circle tray icon.
 
 ## Features
 
-- **Concentric Ring Tray Icon (`64×64` anti-aliased via `tiny-skia`)**
-  - **Outer ring:** Weekly remaining quota
-  - **Inner ring:** 5-hour remaining quota
-  - **Color thresholds:** Green (`> 50%`), Amber (`20–50%`), Red (`< 20%`), muted track for empty arc, dimmed when stale
+- **Ring + Liquid-Fill Circle Tray Icon (`64×64` anti-aliased via `tiny-skia`)**
+  - **Outer ring:** Weekly remaining quota (clockwise draining arc)
+  - **Inner solid circle:** 5-hour remaining quota (horizontal liquid level draining top → bottom)
+  - **Color thresholds:** Green (`> 50%`), Amber (`20–50%`), Red (`< 20%`), muted track for empty region, dimmed when stale
 - **Zero-dependency Native Win32 UI**
   - Hover tooltip with exact 5-hour & weekly remaining `%` and reset countdowns
   - Left-click opens a frameless, DPI-aware, always-on-top popup card matching Windows light/dark mode (dismisses on click-outside or `Esc`)

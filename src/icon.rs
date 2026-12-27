@@ -1,6 +1,8 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use tiny_skia::{Color, LineCap, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, LineCap, Mask, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
+};
 
 pub const TRAY_ICON_SIZE: u32 = 64;
 
@@ -40,10 +42,10 @@ pub fn quota_display_rgba(remaining_pct: f32, stale: bool) -> (u8, u8, u8, u8) {
     (blend(r), blend(g), blend(b), STALE_ALPHA)
 }
 
-/// Renders the concentric quota rings into a square premultiplied RGBA `Pixmap`.
+/// Renders the tray icon glyph into a square premultiplied RGBA `Pixmap`.
 ///
-/// - Outer ring: Weekly remaining quota
-/// - Inner ring: 5-hour remaining quota
+/// - Outer ring: Weekly remaining quota (clockwise draining arc)
+/// - Inner circle: 5-hour remaining quota (liquid fill draining top to bottom)
 pub fn render_rings_pixmap(
     size: u32,
     weekly_pct: Option<f32>,
@@ -55,9 +57,9 @@ pub fn render_rings_pixmap(
     let cx = 32.0 * s;
     let cy = 32.0 * s;
 
-    let outer_radius = 25.0 * s;
-    let inner_radius = 11.0 * s;
-    let stroke_width = 9.0 * s;
+    let outer_radius = 25.5 * s;
+    let outer_stroke = 8.5 * s;
+    let inner_radius = 16.5 * s;
 
     let no_data = weekly_pct.is_none() && five_hour_pct.is_none();
 
@@ -66,17 +68,16 @@ pub fn render_rings_pixmap(
         cx,
         cy,
         outer_radius,
-        stroke_width,
+        outer_stroke,
         weekly_pct,
         stale,
         no_data,
     );
-    draw_ring(
+    draw_liquid_circle(
         &mut pixmap,
         cx,
         cy,
         inner_radius,
-        stroke_width,
         five_hour_pct,
         stale,
         no_data,
@@ -150,6 +151,80 @@ fn draw_ring(
         };
         paint.set_color(Color::from_rgba8(r, g, b, a));
         pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+}
+
+fn draw_liquid_circle(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    pct: Option<f32>,
+    stale: bool,
+    no_data: bool,
+) {
+    let Some(circle_path) = build_circle_path(cx, cy, radius) else {
+        return;
+    };
+
+    let (tr, tg, tb, ta) = if no_data {
+        NO_DATA_RING_RGBA
+    } else {
+        TRACK_RGBA
+    };
+    let mut track_paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    track_paint.set_color(Color::from_rgba8(tr, tg, tb, ta));
+    pixmap.fill_path(
+        &circle_path,
+        &track_paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+
+    let Some(raw_pct) = pct else {
+        return;
+    };
+    let fraction = (raw_pct / 100.0).clamp(0.0, 1.0);
+    if fraction <= 0.005 {
+        return;
+    }
+
+    let (r, g, b, a) = quota_display_rgba(raw_pct, stale);
+    let mut fill_paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    fill_paint.set_color(Color::from_rgba8(r, g, b, a));
+
+    if fraction >= 0.995 {
+        pixmap.fill_path(
+            &circle_path,
+            &fill_paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        return;
+    }
+
+    let Some(mut mask) = Mask::new(pixmap.width(), pixmap.height()) else {
+        return;
+    };
+    mask.fill_path(&circle_path, FillRule::Winding, true, Transform::identity());
+
+    let top = cy - radius;
+    let bottom = cy + radius;
+    let water_y = bottom - (bottom - top) * fraction;
+    let rect_left = (cx - radius - 1.0).max(0.0);
+    let rect_right = (cx + radius + 1.0).min(pixmap.width() as f32);
+    let rect_bottom = (bottom + 1.0).min(pixmap.height() as f32);
+
+    if let Some(fill_rect) = Rect::from_ltrb(rect_left, water_y, rect_right, rect_bottom) {
+        pixmap.fill_rect(fill_rect, &fill_paint, Transform::identity(), Some(&mask));
     }
 }
 
@@ -278,5 +353,28 @@ mod tests {
         assert_eq!(out[7], 128);
         assert!((out[5] as i16 - 197).abs() <= 2);
         assert_eq!(&out[8..12], &[34, 197, 94, 255]);
+    }
+
+    #[test]
+    fn inner_liquid_circle_fills_bottom_up() {
+        let pixel_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * TRAY_ICON_SIZE as usize + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+
+        let half = render_tray_icon_rgba(Some(0.0), Some(50.0), false);
+        assert_eq!(pixel_at(&half, 32, 42), [245, 158, 11, 255]);
+        let top_half = pixel_at(&half, 32, 22);
+        assert_eq!(top_half[3], TRACK_RGBA.3);
+        assert_ne!([top_half[0], top_half[1], top_half[2]], [245, 158, 11]);
+        assert_eq!(pixel_at(&half, 32, 13)[3], 0);
+
+        let full = render_tray_icon_rgba(Some(0.0), Some(100.0), false);
+        assert_eq!(pixel_at(&full, 32, 22), [34, 197, 94, 255]);
+        assert_eq!(pixel_at(&full, 32, 42), [34, 197, 94, 255]);
+
+        let empty = render_tray_icon_rgba(Some(0.0), Some(0.0), false);
+        assert_eq!(pixel_at(&empty, 32, 22)[3], TRACK_RGBA.3);
+        assert_eq!(pixel_at(&empty, 32, 42)[3], TRACK_RGBA.3);
     }
 }
